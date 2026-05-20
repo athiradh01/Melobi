@@ -5,6 +5,7 @@ enum SettingsSection: String, CaseIterable {
     case appearance = "Appearance"
     case equalizer = "Equalizer"
     case lyrics = "Lyrics"
+    case youtube = "YouTube"
     case about = "About"
 
     var iconName: String {
@@ -12,6 +13,7 @@ enum SettingsSection: String, CaseIterable {
         case .appearance: return "paintpalette"
         case .equalizer: return "slider.horizontal.3"
         case .lyrics:    return "music.note.list"
+        case .youtube:   return "arrow.down.circle"
         case .about:     return "info.circle"
         }
     }
@@ -24,6 +26,8 @@ struct SettingsView: View {
     
     @State private var themeManager = ThemeManager.shared
     @State private var lyricsSettings = LyricsSettings.shared
+    @State private var youtubeSettings = YouTubeSettings.shared
+    @State private var downloader = YouTubeDownloader.shared
     @State private var selectedSection: SettingsSection = .appearance
     
     private var t: Theme { Theme(scheme: colorScheme) }
@@ -102,6 +106,8 @@ struct SettingsView: View {
                             EqualizerMasterView()
                         case .lyrics:
                             lyricsSection
+                        case .youtube:
+                            youtubeSection
                         case .about:
                             aboutSection
                         }
@@ -359,6 +365,196 @@ struct SettingsView: View {
         }
     }
 
+    private var youtubeSection: some View {
+        VStack(alignment: .leading, spacing: 28) {
+            // Binary status
+            VStack(alignment: .leading, spacing: 12) {
+                Text("yt-dlp Binary")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(t.onSurface)
+
+                Text("Melobi uses yt-dlp to extract audio from YouTube. The binary lives in your Application Support folder and runs locally — no audio is uploaded.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(t.onSurfaceVariant)
+                    .lineSpacing(3)
+
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(downloader.isBinaryInstalled ? Color.green : Color.orange)
+                        .frame(width: 9, height: 9)
+
+                    if downloader.isBinaryInstalled {
+                        Text(downloader.binaryVersion.map { "Installed · v\($0)" } ?? "Installed")
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(t.onSurface)
+                    } else {
+                        Text("Not installed")
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(t.onSurface)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        Task { await downloader.downloadBinary() }
+                    } label: {
+                        Text(downloader.isBinaryInstalled ? "Re-download" : "Install")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 14)
+                            .background(t.primary)
+                            .foregroundStyle(t.onPrimary)
+                            .cornerRadius(7)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(12)
+                .background(t.surfaceContainerHigh.opacity(0.4))
+                .cornerRadius(8)
+
+                if case .downloadingBinary(let p) = downloader.status {
+                    ProgressView(value: p, total: 1.0)
+                        .tint(t.primary)
+                }
+            }
+
+            // Download folder
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Download Folder")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(t.onSurface)
+
+                Text("Where downloaded audio files are stored.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(t.onSurfaceVariant)
+
+                HStack(spacing: 10) {
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(t.primary)
+                    Text(youtubeSettings.downloadFolder.path)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(t.onSurface)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button { chooseDownloadFolder() } label: {
+                        Text("Change…")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 12)
+                            .background(t.surfaceContainerHigh)
+                            .foregroundStyle(t.onSurface)
+                            .cornerRadius(7)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([youtubeSettings.downloadFolder])
+                    } label: {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 13))
+                            .foregroundStyle(t.onSurfaceVariant)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(12)
+                .background(t.surfaceContainerHigh.opacity(0.4))
+                .cornerRadius(8)
+            }
+
+            // Preferred format
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Preferred Format")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(t.onSurface)
+
+                Text("M4A keeps YouTube's native audio stream (faster, no re-encode). MP3 re-encodes via ffmpeg at the highest VBR quality.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(t.onSurfaceVariant)
+                    .lineSpacing(3)
+
+                HStack(spacing: 8) {
+                    ForEach(YouTubeDownloader.Format.allCases) { format in
+                        let isSelected = youtubeSettings.preferredFormat == format
+                        Button { youtubeSettings.preferredFormat = format } label: {
+                            Text(format.displayName)
+                                .font(.system(size: 12, weight: .medium))
+                                .padding(.vertical, 7)
+                                .padding(.horizontal, 14)
+                                .background(isSelected ? t.primary : t.surfaceContainerHigh)
+                                .foregroundColor(isSelected ? t.onPrimary : t.onSurface)
+                                .cornerRadius(7)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            // Invidious instance
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Search API (Invidious Instance)")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(t.onSurface)
+
+                Text("Invidious is a privacy-respecting YouTube frontend. Enter a public instance hostname to power the Search tab. No API key required.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(t.onSurfaceVariant)
+                    .lineSpacing(3)
+
+                HStack(spacing: 10) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 12))
+                        .foregroundStyle(t.onSurfaceVariant)
+                    TextField("e.g. y.com.sb", text: Bindable(youtubeSettings).invidiousInstance)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(t.onSurface)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(t.surfaceContainerHigh.opacity(0.4))
+                .cornerRadius(8)
+
+                Text("Working instances: y.com.sb · invidious.darkness.services")
+                    .font(.system(size: 11))
+                    .foregroundStyle(t.onSurfaceVariant)
+            }
+
+            // Auto-import toggle
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Library Integration")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(t.onSurface)
+
+                Toggle(isOn: Bindable(youtubeSettings).autoImportIntoLibrary) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Add downloads to library automatically")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(t.onSurface)
+                        Text("Newly downloaded tracks appear in your Library and Home view.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(t.onSurfaceVariant)
+                    }
+                }
+                .toggleStyle(.switch)
+                .tint(t.primary)
+            }
+        }
+    }
+
+    private func chooseDownloadFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = youtubeSettings.downloadFolder
+        panel.prompt = "Choose"
+        if panel.runModal() == .OK, let url = panel.url {
+            youtubeSettings.downloadFolder = url
+        }
+    }
+
     private var aboutSection: some View {
         VStack(alignment: .leading, spacing: 24) {
             // App Identity
@@ -396,6 +592,12 @@ struct SettingsView: View {
                 ("music.note.list", "Custom playlists with cover art support"),
                 ("books.vertical", "Audiobook support with chapter navigation and progress tracking"),
                 ("text.magnifyingglass", "Real-time library search")
+            ])
+            
+            aboutFeatureGroup(title: "YouTube Integration", items: [
+                ("play.rectangle", "Ad-free search and streaming powered by Invidious API"),
+                ("arrow.down.circle", "Offline downloads (M4A/MP3) via embedded yt-dlp binary"),
+                ("arrow.triangle.2.circlepath", "Automatic library import and metadata extraction for downloads")
             ])
             
             aboutFeatureGroup(title: "Interface", items: [

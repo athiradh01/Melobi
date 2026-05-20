@@ -8,14 +8,16 @@ enum AppSection: String, CaseIterable {
     case home = "Home"
     case music = "Library"
     case audiobooks = "Audiobooks"
+    case youtube = "YouTube"
     case likedSongs = "Liked Songs"
     case playlists = "Playlists"
-    
+
     var icon: String {
         switch self {
         case .home: return "house"
         case .music: return "music.note.list"
         case .audiobooks: return "book.closed"
+        case .youtube: return "arrow.down.circle"
         case .likedSongs: return "heart"
         case .playlists: return "rectangle.stack"
         }
@@ -25,13 +27,14 @@ enum AppSection: String, CaseIterable {
         case .home: return "house.fill"
         case .music: return "music.note.list"
         case .audiobooks: return "book.closed.fill"
+        case .youtube: return "arrow.down.circle.fill"
         case .likedSongs: return "heart.fill"
         case .playlists: return "rectangle.stack.fill"
         }
     }
-    
+
     /// Sections that appear as the main nav items
-    static var mainCases: [AppSection] { [.home, .music, .audiobooks] }
+    static var mainCases: [AppSection] { [.home, .music, .audiobooks, .youtube] }
 }
 
 // MARK: - Sort Options
@@ -94,7 +97,13 @@ struct ContentView: View {
                     .background(t.isGlassmorphic ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial.opacity(0)))
                     .background(t.isGlassmorphic ? Color.clear : t.background)
                 
-                if engine.currentTrack != nil || engine.currentAudiobook != nil {
+                let ytState = YouTubePlayerState.shared
+                if ytState.currentVideo != nil {
+                    // YouTube stream active — show dedicated YouTube player bar
+                    YouTubePlayerBar()
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 12)
+                } else if engine.currentTrack != nil || engine.currentAudiobook != nil {
                     if !engine.isNowPlayingViewActive || engine.currentAudiobook == nil {
                         NowPlayingBar()
                             .padding(.horizontal, 24)
@@ -336,48 +345,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
                 
-                // Theme Palette Selector (dynamically changes based on active mode)
-                Menu {
-                    if activeScheme == .dark {
-                        ForEach(DarkThemeOption.allCases) { option in
-                            Button(option.rawValue) {
-                                withAnimation(.easeInOut(duration: 0.3)) {
-                                    themeManager.themeMode = .dark
-                                    themeManager.activeDarkTheme = option
-                                }
-                            }
-                        }
-                    } else {
-                        ForEach(LightThemeOption.allCases) { option in
-                            Button(option.rawValue) {
-                                withAnimation(.easeInOut(duration: 0.3)) {
-                                    themeManager.themeMode = .light
-                                    themeManager.activeLightTheme = option
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    let label: String = {
-                        switch themeManager.themeMode {
-                        case .custom: return "Custom"
-                        default: return activeScheme == .dark ? themeManager.activeDarkTheme.rawValue : themeManager.activeLightTheme.rawValue
-                        }
-                    }()
-                    Text(label)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(t.primary)
-                        .padding(.horizontal, 10)
-                        .frame(height: 32)
-                        .background(
-                            t.isGlassmorphic
-                                ? AnyShapeStyle(Color.white.opacity(0.06))
-                                : AnyShapeStyle(t.surfaceContainerHigh.opacity(0.5))
-                        )
-                        .clipShape(Capsule())
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                // Theme Palette Selector removed as requested by user
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 20)
@@ -439,6 +407,8 @@ struct ContentView: View {
                     MusicLibraryView(sortOption: $sortOption, sortAscending: $sortAscending, db: db)
                 case .audiobooks:
                     AudiobooksView(db: db)
+                case .youtube:
+                    YouTubeDownloadView(db: db)
                 case .likedSongs:
                     LikedSongsView(db: db, onPlayTrack: { track, queue in
                         playTrack(track, from: queue)

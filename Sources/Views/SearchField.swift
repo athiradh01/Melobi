@@ -7,8 +7,9 @@ struct SearchField: NSViewRepresentable {
     @Binding var text: String
     var placeholder: String = "Search..."
     var onCancel: () -> Void = {}
+    var onFocusChange: (Bool) -> Void = { _ in }
     var focusOnAppear: Bool = false
-    
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     
     func makeNSView(context: Context) -> FocusableSearchField {
@@ -22,7 +23,13 @@ struct SearchField: NSViewRepresentable {
         field.cancelCallback = { [weak coordinator] in
             coordinator?.parent.onCancel()
         }
-        
+        // Focus tracking pushed via becomeFirstResponder/resignFirstResponder overrides —
+        // more reliable than `controlTextDidBeginEditing` which only fires once typing
+        // actually starts (a bare click on an empty field doesn't trigger it).
+        field.focusCallback = { [weak coordinator] focused in
+            coordinator?.parent.onFocusChange(focused)
+        }
+
         field.delegate = context.coordinator
         field.target = context.coordinator
         field.action = #selector(Coordinator.textChanged(_:))
@@ -64,11 +71,21 @@ struct SearchField: NSViewRepresentable {
         @objc func textChanged(_ sender: NSSearchField) {
             parent.text = sender.stringValue
         }
-        
+
         func controlTextDidChange(_ obj: Notification) {
             if let field = obj.object as? NSSearchField {
                 parent.text = field.stringValue
             }
+        }
+
+        // First-responder tracking — NSTextField fires these on focus gain/loss,
+        // letting SwiftUI mirror the field's focus state for cursor/X button styling.
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            parent.onFocusChange(true)
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            parent.onFocusChange(false)
         }
         
         // Intercept Escape and Enter keys
@@ -92,7 +109,23 @@ struct SearchField: NSViewRepresentable {
 class FocusableSearchField: NSSearchField {
     var needsInitialFocus = false
     var cancelCallback: (() -> Void)?
-    
+    var focusCallback: ((Bool) -> Void)?
+
+    // becomeFirstResponder fires on click/tab focus gain even with no text — more
+    // reliable than the controlTextDidBeginEditing notification path.
+    override func becomeFirstResponder() -> Bool {
+        let result = super.becomeFirstResponder()
+        if result { focusCallback?(true) }
+        return result
+    }
+
+    // resignFirstResponder fires when focus moves away (click elsewhere, Tab, Escape).
+    override func resignFirstResponder() -> Bool {
+        let result = super.resignFirstResponder()
+        if result { focusCallback?(false) }
+        return result
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if needsInitialFocus, let window = self.window {

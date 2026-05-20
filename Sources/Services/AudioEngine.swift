@@ -69,6 +69,15 @@ public final class AudioEngine: NSObject {
     
     public var onChapterCompleted: ((Audiobook, Int) -> Void)?
     public var onTrackChanged: ((String) -> Void)?
+
+    // MARK: - Play-count scrobble state
+    // A play is registered only after the user has *listened to* ≥ 50 % of the track —
+    // tapping a song and skipping immediately doesn't count, and seeking past 50 %
+    // doesn't count either (only smooth forward playback accumulates).
+    private var scrobbleTrackId: Int64?
+    private var hasScrobbledCurrent: Bool = false
+    private var lastObservedTime: TimeInterval = 0
+    private var accumulatedPlayTime: TimeInterval = 0
     
     public var chapters: [Chapter] = []
     
@@ -106,6 +115,9 @@ public final class AudioEngine: NSObject {
     private var player: AVPlayer?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    /// KVO on the current item's `status` — surfaces stream load failures (403/throttle on a
+    /// proxied YouTube CDN URL) that otherwise leave playback silently stuck at 0:00.
+    private var itemStatusObserver: NSKeyValueObservation?
     
     // AVAudioEngine (for EQ Presets)
     private let engine = AVAudioEngine()
@@ -124,9 +136,13 @@ public final class AudioEngine: NSObject {
     private var engineSeekTime: TimeInterval = 0
     private var isEngineScheduled = false
     
+    /// When true, the `useEQEngine` didSet skips `switchEngines` — used by
+    /// `loadEngine` when it needs to silently fall back to AVPlayer.
+    private var suppressEngineSwitch = false
+    
     public var useEQEngine: Bool = false {
         didSet {
-            guard oldValue != useEQEngine else { return }
+            guard oldValue != useEQEngine, !suppressEngineSwitch else { return }
             switchEngines(to: useEQEngine)
         }
     }
@@ -255,7 +271,14 @@ public final class AudioEngine: NSObject {
         duration = Double(track.durationMs ?? 0) / 1000.0
         currentTime = 0
         error = nil
-        
+
+        // Reset scrobble accumulator for the new track. Play count is registered later
+        // (in `checkScrobble`) once the user actually listens past the halfway mark.
+        scrobbleTrackId = track.id
+        hasScrobbledCurrent = false
+        lastObservedTime = 0
+        accumulatedPlayTime = 0
+
         if useEQEngine {
             loadEngine(track: track, resumePosition: 0)
         } else {
@@ -266,14 +289,20 @@ public final class AudioEngine: NSObject {
     
     public func load(audiobook: Audiobook, resumePosition: Double = 0, chapters: [Chapter] = []) {
         // Audiobooks ALWAYS use AVPlayer for reliability with chapters and long durations
-        useEQEngine = false 
-        
+        useEQEngine = false
+
         currentAudiobook = audiobook
         currentTrack = nil
         self.chapters = chapters
         duration = Double(audiobook.durationMs ?? 0) / 1000.0
         currentTime = resumePosition
         error = nil
+
+        // Audiobooks aren't part of the track play-count system — clear scrobble state
+        // so any leftover candidate from a prior music track can't be wrongly scrobbled.
+        scrobbleTrackId = nil
+        hasScrobbledCurrent = false
+        accumulatedPlayTime = 0
         
         loadPlayer(audiobook: audiobook, resumePosition: resumePosition, chapters: chapters)
     }
@@ -310,8 +339,55 @@ public final class AudioEngine: NSObject {
         currentTime = t
     }
     
+    // MARK: - Stream playback (remote URL, no local file)
+
+    /// Loads a remote audio stream URL directly into AVPlayer.
+    /// Creates a transient Track for the NowPlaying UI — no DB write.
+    public func loadStream(url: URL, title: String, artist: String, durationSeconds: Int, artworkPath: String?) {
+        let streamTrack = Track(
+            filePath: url.absoluteString,
+            title: title,
+            artist: artist,
+            artworkPath: artworkPath,
+            durationMs: Int64(durationSeconds * 1000)
+        )
+        currentTrack = streamTrack
+        currentAudiobook = nil
+        duration = Double(durationSeconds)
+        currentTime = 0
+        error = nil
+        useEQEngine = false
+        queue = []
+
+        // YouTube streams aren't in the library DB — no play count to bump.
+        scrobbleTrackId = nil
+        hasScrobbledCurrent = false
+        accumulatedPlayTime = 0
+
+        cleanupPlayer()
+        let item = AVPlayerItem(url: url)
+        player = AVPlayer(playerItem: item)
+        player?.volume = volume
+        observeStreamStatus(item)
+        setupPlayerObservers()
+    }
+
+    /// Watches a streamed item's status. On `.failed` it records the error so the UI can react
+    /// instead of sitting at 0:00 forever. Only used for remote streams (local files are
+    /// validated by `fileExists` up front).
+    private func observeStreamStatus(_ item: AVPlayerItem) {
+        itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if item.status == .failed {
+                    self.error = item.error?.localizedDescription ?? "Stream failed to load"
+                }
+            }
+        }
+    }
+
     // MARK: - AVPlayer Implementation
-    
+
     private func loadPlayer(track: Track, resumePosition: TimeInterval) {
         let url = URL(fileURLWithPath: track.filePath)
         guard FileManager.default.fileExists(atPath: track.filePath) else {
@@ -368,12 +444,13 @@ public final class AudioEngine: NSObject {
                 guard let self else { return }
                 // Only update if EQ is off (avoid conflicts)
                 guard !self.useEQEngine else { return }
-                
+
                 let t = time.seconds
                 if t.isFinite { self.currentTime = t }
                 if let dur = self.player?.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
                     self.duration = dur
                 }
+                self.checkScrobble()
             }
         }
         
@@ -389,6 +466,8 @@ public final class AudioEngine: NSObject {
     private func cleanupPlayer() {
         if let obs = timeObserver { player?.removeTimeObserver(obs) }
         if let end = endObserver { NotificationCenter.default.removeObserver(end) }
+        itemStatusObserver?.invalidate()
+        itemStatusObserver = nil
         timeObserver = nil
         endObserver = nil
         player = nil
@@ -398,9 +477,22 @@ public final class AudioEngine: NSObject {
     
     private func loadEngine(track: Track, resumePosition: TimeInterval) {
         let url = URL(fileURLWithPath: track.filePath)
-        guard FileManager.default.fileExists(atPath: track.filePath),
-              let file = try? AVAudioFile(forReading: url) else {
-            error = "File not found or unreadable: \(track.filePath)"
+        guard FileManager.default.fileExists(atPath: track.filePath) else {
+            error = "File not found: \(track.filePath)"
+            return
+        }
+        
+        // AVAudioFile only supports formats Core Audio can natively decode
+        // (PCM, ALAC, AAC, MP3, FLAC, AIFF, WAV, CAF). For anything else
+        // (OGG, Opus, WMA, AC3, AMR, etc.) fall back to AVPlayer silently.
+        guard let file = try? AVAudioFile(forReading: url) else {
+            // Graceful fallback: disable EQ engine for this track and use AVPlayer.
+            // Suppress the didSet to avoid double-loading via switchEngines().
+            stopEngine()
+            suppressEngineSwitch = true
+            useEQEngine = false
+            suppressEngineSwitch = false
+            loadPlayer(track: track, resumePosition: resumePosition)
             return
         }
         
@@ -478,12 +570,40 @@ public final class AudioEngine: NSObject {
             Task { @MainActor in
                 guard let self else { return }
                 guard self.useEQEngine, self.isPlaying, self.playerNode.isPlaying else { return }
-                
+
                 if let nodeTime = self.playerNode.lastRenderTime,
                    let playerTime = self.playerNode.playerTime(forNodeTime: nodeTime) {
                     let elapsed = Double(playerTime.sampleTime) / playerTime.sampleRate
                     self.currentTime = self.engineSeekTime + elapsed
                 }
+                self.checkScrobble()
+            }
+        }
+    }
+
+    // MARK: - Scrobble check
+
+    /// Called from both AVPlayer and EQ-engine time observers. Accumulates real listening
+    /// time (forward playback only, ignores seeks and pauses) and registers a play once
+    /// it crosses 50 % of the track duration.
+    private func checkScrobble() {
+        guard !hasScrobbledCurrent,
+              let tid = scrobbleTrackId,
+              currentTrack?.id == tid,
+              duration > 0 else { return }
+
+        // delta > 0 and small ⇒ smooth forward playback. Large/negative ⇒ seek or restart —
+        // don't credit listening time to a seek.
+        let delta = currentTime - lastObservedTime
+        if delta > 0, delta < 2.0 {
+            accumulatedPlayTime += delta
+        }
+        lastObservedTime = currentTime
+
+        if accumulatedPlayTime >= duration / 2 {
+            hasScrobbledCurrent = true
+            if let db = AppDatabase.shared.dbWriter {
+                LibraryStore.shared.recordPlay(trackId: tid, db: db)
             }
         }
     }
