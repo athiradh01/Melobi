@@ -72,7 +72,7 @@ struct LikedSongsView: View {
                                 .background(t.primary).clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
-                            
+
                             Button {
                                 let shuffled = playbackList.shuffled()
                                 if let first = shuffled.first { onPlayTrack(first, shuffled) }
@@ -80,6 +80,21 @@ struct LikedSongsView: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: "shuffle").font(.system(size: 10, weight: .bold))
                                     Text("Shuffle").font(.system(size: 12, weight: .bold))
+                                }
+                                .foregroundStyle(t.primary)
+                                .padding(.horizontal, 16).padding(.vertical, 8)
+                                .background(t.primaryContainer.opacity(0.2)).clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                // Smart Mix: interleave so consecutive tracks rarely share an artist.
+                                let mixed = library.smartMix(playbackList)
+                                if let first = mixed.first { onPlayTrack(first, mixed) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "sparkles").font(.system(size: 10, weight: .bold))
+                                    Text("Smart Mix").font(.system(size: 12, weight: .bold))
                                 }
                                 .foregroundStyle(t.primary)
                                 .padding(.horizontal, 16).padding(.vertical, 8)
@@ -591,8 +606,23 @@ struct PlaylistDetailView: View {
                                 .background(t.primaryContainer.opacity(0.2)).clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
+
+                            Button {
+                                // Smart Mix: avoid back-to-back tracks by the same artist.
+                                let mixed = library.smartMix(sortedTracks)
+                                if let first = mixed.first { onPlayTrack(first, mixed) }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "sparkles").font(.system(size: 9, weight: .bold))
+                                    Text("Smart Mix").font(.system(size: 11, weight: .bold))
+                                }
+                                .foregroundStyle(t.primary)
+                                .padding(.horizontal, 14).padding(.vertical, 7)
+                                .background(t.primaryContainer.opacity(0.2)).clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        
+
                         if playlist.isVault {
                             Button { importFilesToVault() } label: {
                                 HStack(spacing: 4) {

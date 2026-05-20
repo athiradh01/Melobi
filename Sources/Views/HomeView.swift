@@ -17,6 +17,9 @@ struct HomeView: View {
     @State private var randomTracks: [Track] = []
     @State private var showLyricsEditor = false
 
+    // Library search bar focus state — drives the X-clear button visibility + tinted border.
+    @State private var isLibSearchFocused = false
+
     private var t: Theme { Theme(scheme: colorScheme) }
 
     var body: some View {
@@ -27,27 +30,33 @@ struct HomeView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 14))
-                        .foregroundStyle(t.outline)
-                    
+                        .foregroundStyle(isLibSearchFocused ? t.primary : t.outline)
+
                     SearchField(
                         text: Binding(
                             get: { library.searchQuery },
                             set: { library.searchQuery = $0 }
                         ),
                         placeholder: "Search your library...",
-                        onCancel: { library.searchQuery = "" },
+                        onCancel: {
+                            library.searchQuery = ""
+                            isLibSearchFocused = false
+                        },
+                        onFocusChange: { isLibSearchFocused = $0 },
                         focusOnAppear: false
                     )
                     .frame(height: 24)
-                    
-                    if !library.searchQuery.isEmpty {
+
+                    // X clear button: visible whenever there's text OR the field is focused,
+                    // matching the YouTube search bar's "active state shows X" behavior.
+                    if !library.searchQuery.isEmpty || isLibSearchFocused {
                         Button {
                             library.searchQuery = ""
-                            // Also drop focus so the typing option cancels
+                            isLibSearchFocused = false
                             NSApp.keyWindow?.makeFirstResponder(nil)
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(t.outline)
+                                .foregroundStyle(t.outlineVariant)
                         }
                         .buttonStyle(.plain)
                     }
@@ -68,6 +77,10 @@ struct HomeView: View {
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(isLibSearchFocused ? t.primary.opacity(0.4) : Color.clear, lineWidth: 1)
+                )
                 .padding(.top, 8)
 
                 // MARK: Header
@@ -112,6 +125,12 @@ struct HomeView: View {
         .onAppear {
             updateAlbums()
             updateRandomTracks()
+            
+            // AppKit automatically focuses the first text field in the window hierarchy.
+            // Clear the first responder so the search bar isn't active on launch.
+            DispatchQueue.main.async {
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
         }
         .onChange(of: library.filteredTracks) { _, _ in
             updateAlbums()
@@ -151,6 +170,9 @@ struct HomeView: View {
         } else {
             emptyState
         }
+
+        // Note: play counts are still tracked in the DB (powers YouTube recs in
+        // YouTubeSearchView.topPlayedArtists) — only the home UI section was removed.
 
         // Recently Added
         if !library.filteredTracks.isEmpty {
@@ -354,7 +376,7 @@ struct HomeView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 14) {
-                    ForEach(Array(library.filteredTracks.sorted { $0.dateAdded > $1.dateAdded }.prefix(15))) { track in
+                    ForEach(Array(library.filteredTracks.sorted { $0.dateAdded > $1.dateAdded }.prefix(10))) { track in
                         VStack(alignment: .leading, spacing: 5) {
                             ArtworkView(path: track.artworkPath, size: 120, cornerRadius: 8)
                                 .onTapGesture { onPlayTrack(track) }

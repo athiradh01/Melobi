@@ -30,8 +30,10 @@ public struct Track: Codable, FetchableRecord, MutablePersistableRecord, Identif
     /// BCP-47 / ISO 639-1 language code ("en", "ja", "ml", …) detected from the track's
     /// title/artist text. `nil` means "not yet detected" (eligible for backfill).
     public var language: String?
+    public var playCount: Int
+    public var lastPlayedAt: Date?
 
-    public init(id: Int64? = nil, filePath: String, title: String? = nil, artist: String? = nil, album: String? = nil, artworkPath: String? = nil, durationMs: Int64? = nil, format: String? = nil, dateAdded: Date = Date(), language: String? = nil) {
+    public init(id: Int64? = nil, filePath: String, title: String? = nil, artist: String? = nil, album: String? = nil, artworkPath: String? = nil, durationMs: Int64? = nil, format: String? = nil, dateAdded: Date = Date(), language: String? = nil, playCount: Int = 0, lastPlayedAt: Date? = nil) {
         self.id = id
         self.filePath = filePath
         self.title = title
@@ -42,6 +44,8 @@ public struct Track: Codable, FetchableRecord, MutablePersistableRecord, Identif
         self.format = format
         self.dateAdded = dateAdded
         self.language = language
+        self.playCount = playCount
+        self.lastPlayedAt = lastPlayedAt
     }
 
     mutating public func didInsert(_ inserted: InsertionSuccess) {

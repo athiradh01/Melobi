@@ -115,6 +115,30 @@ public final class LibraryStore {
         }
     }
     
+    /// Updates title, artist, album, and/or artworkPath for a track identified by its file path.
+    /// Passing nil for any field leaves that column unchanged.
+    public func updateTrack(
+        filePath: String,
+        title: String?,
+        artist: String?,
+        album: String?,
+        artworkPath: String?,
+        db: DatabasePool
+    ) async {
+        do {
+            try await db.write { conn in
+                guard var track = try Track.filter(Column("filePath") == filePath).fetchOne(conn) else { return }
+                if let v = title      { track.title       = v }
+                if let v = artist     { track.artist      = v }
+                if let v = album      { track.album       = v }
+                if let v = artworkPath { track.artworkPath = v }
+                try track.update(conn)
+            }
+        } catch {
+            print("[LibraryStore] updateTrack failed: \(error)")
+        }
+    }
+
     public func chapters(for audiobook: Audiobook, db: DatabasePool) -> [Chapter] {
         guard let abId = audiobook.id else { return [] }
         return (try? db.read { conn in
@@ -393,7 +417,7 @@ public final class LibraryStore {
         isScanning = true
         scanProgress = "Importing to vault…"
         Task.detached(priority: .background) {
-            let supportedFormats = Set(["mp3", "flac", "aac", "m4a"])
+            let supportedFormats = LibraryScanner.shared.supportedMusicFormats
             
             var allURLs: [URL] = []
             let fm = FileManager.default
@@ -697,8 +721,65 @@ public final class LibraryStore {
         }
     }
     
+    // MARK: - Play tracking
+
+    /// Increments playCount and stamps lastPlayedAt for a track. Called from AudioEngine
+    /// when a new track loads — powers the "Most Played" home dashboard section.
+    public func recordPlay(trackId: Int64, db: DatabasePool) {
+        Task.detached(priority: .utility) {
+            do {
+                try await db.write { conn in
+                    try conn.execute(
+                        sql: "UPDATE track SET playCount = playCount + 1, lastPlayedAt = ? WHERE id = ?",
+                        arguments: [Date(), trackId]
+                    )
+                }
+            } catch {
+                print("[LibraryStore] Failed to record play: \(error)")
+            }
+        }
+    }
+
+    // MARK: - Smart Mixer
+
+    /// Builds a playlist that avoids consecutive tracks by the same artist.
+    /// Greedy artist round-robin: at each step, pick the largest remaining artist bucket
+    /// that isn't the most-recently-played one. When only one bucket remains, drains it.
+    public func smartMix(_ tracks: [Track]) -> [Track] {
+        guard tracks.count > 1 else { return tracks }
+
+        // Bucket by lowercased artist key so "Beatles" / "beatles" collapse together.
+        var buckets: [String: [Track]] = [:]
+        for t in tracks {
+            let key = (t.artist ?? "").lowercased()
+            buckets[key, default: []].append(t)
+        }
+
+        var result: [Track] = []
+        var lastArtist = ""
+        result.reserveCapacity(tracks.count)
+
+        while !buckets.isEmpty {
+            // Sort by remaining count (largest first) so balance is maintained across artists.
+            let sortedKeys = buckets.keys.sorted {
+                (buckets[$0]?.count ?? 0) > (buckets[$1]?.count ?? 0)
+            }
+            // Pick the largest bucket that isn't lastArtist; fall back to the only one left.
+            let chosen = sortedKeys.first(where: { $0 != lastArtist }) ?? sortedKeys[0]
+            var queue = buckets[chosen]!
+            result.append(queue.removeFirst())
+            lastArtist = chosen
+            if queue.isEmpty {
+                buckets.removeValue(forKey: chosen)
+            } else {
+                buckets[chosen] = queue
+            }
+        }
+        return result
+    }
+
     // MARK: - Liked Songs
-    
+
     public func toggleLike(trackId: Int64, db: DatabasePool) {
         do {
             try db.write { conn in

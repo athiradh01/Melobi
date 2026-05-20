@@ -27,8 +27,33 @@ public actor LibraryScanner {
     public static let shared = LibraryScanner()
     private init() {}
 
-    public let supportedMusicFormats = Set(["mp3", "flac", "aac", "m4a"])
-    public let supportedAudiobookFormats = Set(["m4b", "mp4b"])
+    // Every audio format AVFoundation / Core Audio can decode on macOS.
+    // AVPlayer handles all of these natively; AVAudioEngine (EQ mode) supports
+    // a subset (PCM / ALAC / AAC / MP3) — the engine will auto-fallback to
+    // AVPlayer for unsupported EQ formats.
+    public nonisolated let supportedMusicFormats = Set([
+        // Compressed — lossy
+        "mp3", "aac", "m4a", "ogg", "oga", "opus", "wma", "mp2",
+        // Compressed — lossless
+        "flac", "alac",
+        // Uncompressed / PCM
+        "wav", "wave", "aif", "aiff", "aifc",
+        // Apple / Core Audio containers
+        "caf", "m4r",
+        // Video containers (audio-only playback)
+        "mp4", "m4v", "mov",
+        // Surround / broadcast
+        "ac3", "eac3", "ec3",
+        // Telephony / mobile
+        "amr", "3gp", "3gpp", "3g2", "3gpp2",
+        // MIDI (Core Audio synthesises these)
+        "mid", "midi", "kar",
+        // Adaptive streaming segments
+        "ts", "mts", "m2ts",
+        // Legacy / niche
+        "au", "snd", "sd2",
+    ])
+    public nonisolated let supportedAudiobookFormats = Set(["m4b", "mp4b"])
     
     public func scanFolder(at url: URL, db: DatabasePool, artworkDir: URL, as forcedMediaType: MediaType? = nil) async {
         let fm = FileManager.default

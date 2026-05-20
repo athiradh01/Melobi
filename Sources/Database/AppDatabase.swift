@@ -185,6 +185,15 @@ public final class AppDatabase {
             }
         }
 
+        migrator.registerMigration("v8") { db in
+            // Play tracking: incremented each time a track is loaded for playback.
+            // Powers the "Most Played" home dashboard section.
+            try db.alter(table: "track") { t in
+                t.add(column: "playCount", .integer).notNull().defaults(to: 0)
+                t.add(column: "lastPlayedAt", .datetime)
+            }
+        }
+
         return migrator
     }
 }
