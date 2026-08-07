@@ -23,6 +23,7 @@ private final class LyricsEditorViewModel {
     var lrcLines: [LRCLine] = []
 
     var selectedURL: URL?
+    var isTransliterated = false
     var trackTitle    = ""
     var trackArtist   = ""
     var trackArtwork: String?
@@ -54,6 +55,15 @@ private final class LyricsEditorViewModel {
 
     /// Index of the next line awaiting a timestamp during manual sync.
     var manualCursor: Int = 0
+
+    // MARK: - LRCLIB Integration State
+    var isSearchingLyrics = false
+    var searchQuery = ""
+    var searchResults: [LRCLIBTrack] = []
+    var searchError: String? = nil
+    var exactMatchResult: LRCLIBTrack? = nil
+    var exactMatchAttempted = false
+    var isExactMatchLoading = false
 
     private var player: AVPlayer?
     private var timeObserver: Any?
@@ -101,6 +111,16 @@ private final class LyricsEditorViewModel {
 
         let hasText = !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         phase = hasText ? .trackSelected : .idle
+
+        // Reset LRCLIB search states when a new track is selected
+        searchResults = []
+        searchQuery = "\(trackArtist) \(trackTitle)".trimmingCharacters(in: .whitespaces)
+        searchError = nil
+        exactMatchResult = nil
+        exactMatchAttempted = false
+
+        // Trigger auto fetch
+        await autoFetchLyrics(library: library)
     }
 
     func clearTrack() {
@@ -108,6 +128,95 @@ private final class LyricsEditorViewModel {
         player?.pause(); player = nil
         selectedURL = nil; trackTitle = ""; trackArtist = ""; trackArtwork = nil
         currentTime = 0; duration = 0; isPlaying = false
+
+        searchResults = []
+        searchQuery = ""
+        searchError = nil
+        exactMatchResult = nil
+        exactMatchAttempted = false
+        isExactMatchLoading = false
+        isSearchingLyrics = false
+    }
+
+    // MARK: LRCLIB API calls
+
+    func autoFetchLyrics(library: LibraryStore? = nil) async {
+        guard let url = selectedURL else { return }
+
+        var albumName: String? = nil
+        if let lib = library,
+           let track = lib.filteredTracks.first(where: { $0.filePath == url.path }) {
+            albumName = track.album
+        }
+
+        guard !trackArtist.isEmpty else {
+            exactMatchAttempted = true
+            return
+        }
+
+        isExactMatchLoading = true
+        searchError = nil
+
+        let match = await LRCLIBClient.shared.fetchExactMatch(
+            title: trackTitle,
+            artist: trackArtist,
+            album: albumName,
+            duration: duration
+        )
+
+        isExactMatchLoading = false
+        exactMatchResult = match
+        exactMatchAttempted = true
+
+        // Auto-load if synced lyrics exist and current editor is empty
+        if !isTransliterated,
+           let match,
+           let synced = match.syncedLyrics,
+           !synced.isEmpty,
+           rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            loadTrackLyrics(match)
+        }
+    }
+
+    func searchLyricsManual() async {
+        guard !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        isSearchingLyrics = true
+        searchError = nil
+        searchResults = []
+
+        let results = await LRCLIBClient.shared.search(query: searchQuery)
+        isSearchingLyrics = false
+        searchResults = results
+        if results.isEmpty {
+            searchError = "No results found on LRCLIB."
+        }
+    }
+
+    func loadTrackLyrics(_ track: LRCLIBTrack) {
+        if let synced = track.syncedLyrics, !synced.isEmpty {
+            let parsed = LRCParser.parse(synced)
+            if !parsed.isEmpty {
+                lrcLines = parsed
+                originalLrcLines = parsed.map { LRCLine(timestamp: $0.timestamp, text: $0.text) }
+                rawText = parsed.map { $0.text }.joined(separator: "\n")
+                isManualMode = false
+                preRollMs = 0
+                appliedGlobalOffsetMs = 0
+                phase = .review
+                syncError = nil
+                return
+            }
+        }
+
+        // Fallback to plain lyrics if synced is not available
+        if let plain = track.plainLyrics, !plain.isEmpty {
+            rawText = plain
+            lrcLines = []
+            originalLrcLines = []
+            phase = .trackSelected
+            isManualMode = false
+            syncError = "Loaded unsynced lyrics. Use 'Manual Sync' below to add timestamps."
+        }
     }
 
     // MARK: Playback
@@ -238,7 +347,8 @@ private final class LyricsEditorViewModel {
         }
 
         let baseName = url.deletingPathExtension().lastPathComponent
-        let dest     = lyricsDir.appendingPathComponent("\(baseName).lrc")
+        let suffix = isTransliterated ? "_transliterated" : ""
+        let dest     = lyricsDir.appendingPathComponent("\(baseName)\(suffix).lrc")
         let content  = LRCFormatter.formatLRC(linesToWrite)
 
         do {
@@ -269,9 +379,10 @@ private final class LyricsEditorViewModel {
     func saveSyncData(method: String, preRoll: Double = 0) {
         guard let url = selectedURL,
               let db = AppDatabase.shared.dbWriter else { return }
+        let key = isTransliterated ? "\(url.path)_transliterated" : url.path
         let syncContent = LRCFormatter.formatLRC(originalLrcLines)
         var record = LyricsSyncData(
-            trackFilePath: url.path,
+            trackFilePath: key,
             lrcContent: syncContent,
             preRollMs: preRoll,
             syncMethod: method
@@ -279,7 +390,7 @@ private final class LyricsEditorViewModel {
         do {
             try db.write { dbConn in
                 // Upsert: delete old, insert new
-                try dbConn.execute(sql: "DELETE FROM lyricsSyncData WHERE trackFilePath = ?", arguments: [url.path])
+                try dbConn.execute(sql: "DELETE FROM lyricsSyncData WHERE trackFilePath = ?", arguments: [key])
                 try record.insert(dbConn)
             }
         } catch {
@@ -291,11 +402,12 @@ private final class LyricsEditorViewModel {
     func updatePreRollInDB() {
         guard let url = selectedURL,
               let db = AppDatabase.shared.dbWriter else { return }
+        let key = isTransliterated ? "\(url.path)_transliterated" : url.path
         do {
             var updated = false
             try db.write { dbConn in
                 let stmt = try dbConn.makeStatement(sql: "UPDATE lyricsSyncData SET preRollMs = ? WHERE trackFilePath = ?")
-                try stmt.execute(arguments: [preRollMs, url.path])
+                try stmt.execute(arguments: [preRollMs, key])
                 updated = dbConn.changesCount > 0
             }
             if !updated {
@@ -311,9 +423,10 @@ private final class LyricsEditorViewModel {
     func loadSyncData() {
         guard let url = selectedURL,
               let db = AppDatabase.shared.dbWriter else { return }
+        let key = isTransliterated ? "\(url.path)_transliterated" : url.path
         do {
             let record = try db.read { dbConn in
-                try LyricsSyncData.fetchOne(dbConn, sql: "SELECT * FROM lyricsSyncData WHERE trackFilePath = ?", arguments: [url.path])
+                try LyricsSyncData.fetchOne(dbConn, sql: "SELECT * FROM lyricsSyncData WHERE trackFilePath = ?", arguments: [key])
             }
             if let record {
                 let syncLines = LRCParser.parse(record.lrcContent)
@@ -335,6 +448,7 @@ private final class LyricsEditorViewModel {
 struct LyricsEditorView: View {
     var initialRawText: String = ""
     var initialURL: URL?       = nil
+    var isTransliterated: Bool = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -360,6 +474,7 @@ struct LyricsEditorView: View {
         .background(t.isGlassmorphic ? Color.clear : t.surface)
         .background(.ultraThinMaterial)
         .onAppear {
+            vm.isTransliterated = isTransliterated
             if !initialRawText.isEmpty {
                 let parsed = LRCParser.parse(initialRawText)
                 if !parsed.isEmpty {
@@ -402,7 +517,7 @@ struct LyricsEditorView: View {
             Image(systemName: "music.note.list")
                 .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(t.primary)
-            Text("Lyrics Editor")
+            Text(isTransliterated ? "Transliterated Lyrics Editor" : "Lyrics Editor")
                 .font(.system(size: 18, weight: .heavy))
                 .foregroundStyle(t.onSurface)
             Spacer()
@@ -478,14 +593,15 @@ struct LyricsEditorView: View {
                 .foregroundStyle(t.onSurface)
                 .scrollContentBackground(.hidden)
                 .background(Color.clear)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
 
             if vm.rawText.isEmpty {
                 Text("Paste lyrics here, one line per verse…")
                     .font(.system(size: 13, design: .monospaced))
                     .foregroundStyle(t.onSurfaceVariant.opacity(0.45))
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
+                    .padding(.leading, 21) // 16pt outer padding + 5pt NSTextContainer internal padding
+                    .padding(.top, 12)     // Matches TextEditor vertical padding
                     .allowsHitTesting(false)
             }
         }
@@ -603,6 +719,71 @@ struct LyricsEditorView: View {
                     }
                 }
             }
+
+            if !vm.isTransliterated {
+                toolbarButton(label: "Transliterated", icon: "character.bubble") {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        vm.isTransliterated = true
+                        vm.rawText = ""
+                        vm.lrcLines = []
+                        vm.originalLrcLines = []
+                        vm.nudgingIndex = nil
+                        vm.isManualMode = false
+                        vm.manualCursor = 0
+                        
+                        // Load existing transliterated lyrics if they exist
+                        if let url = vm.selectedURL {
+                            let variants = LRCParser.loadVariants(for: url)
+                            if let transliterated = variants.first(where: { $0.name == "Transliterated" }) {
+                                let transText = LRCFormatter.formatLRC(transliterated.lines)
+                                let parsed = LRCParser.parse(transText)
+                                vm.lrcLines = parsed
+                                vm.originalLrcLines = parsed.map { LRCLine(timestamp: $0.timestamp, text: $0.text) }
+                                vm.rawText = transText.replacingOccurrences(
+                                    of: #"\[\d{1,3}:\d{2}(?:\.\d{1,3})?\]\s*"#,
+                                    with: "",
+                                    options: .regularExpression
+                                )
+                            }
+                        }
+                        
+                        vm.phase = vm.selectedURL != nil ? .trackSelected : .idle
+                        vm.loadSyncData()
+                    }
+                }
+            } else {
+                toolbarButton(label: "Native Lyrics", icon: "music.note") {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        vm.isTransliterated = false
+                        vm.rawText = ""
+                        vm.lrcLines = []
+                        vm.originalLrcLines = []
+                        vm.nudgingIndex = nil
+                        vm.isManualMode = false
+                        vm.manualCursor = 0
+                        
+                        // Load native lyrics from disk
+                        if let url = vm.selectedURL {
+                            let variants = LRCParser.loadVariants(for: url)
+                            if let native = variants.first(where: { $0.name == "Native" }) {
+                                let nativeText = LRCFormatter.formatLRC(native.lines)
+                                let parsed = LRCParser.parse(nativeText)
+                                vm.lrcLines = parsed
+                                vm.originalLrcLines = parsed.map { LRCLine(timestamp: $0.timestamp, text: $0.text) }
+                                vm.rawText = nativeText.replacingOccurrences(
+                                    of: #"\[\d{1,3}:\d{2}(?:\.\d{1,3})?\]\s*"#,
+                                    with: "",
+                                    options: .regularExpression
+                                )
+                            }
+                        }
+                        
+                        vm.phase = vm.selectedURL != nil ? .trackSelected : .idle
+                        vm.loadSyncData()
+                    }
+                }
+            }
+
             Spacer()
         }
         .padding(.horizontal, 16)
@@ -829,7 +1010,16 @@ struct LyricsEditorView: View {
 
             default:
                 let enabled = vm.phase == .trackSelected
-                VStack(spacing: 8) {
+                VStack(spacing: 12) {
+                    lrclibSection
+
+                    HStack(spacing: 10) {
+                        Rectangle().fill(t.onSurface.opacity(0.08)).frame(height: 1)
+                        Text("OR").font(.system(size: 9, weight: .bold)).foregroundStyle(t.outline)
+                        Rectangle().fill(t.onSurface.opacity(0.08)).frame(height: 1)
+                    }
+                    .padding(.vertical, 4)
+
                     Button { vm.startManualSync() } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "hand.tap.fill").font(.system(size: 15))
@@ -1103,6 +1293,164 @@ struct LyricsEditorView: View {
                 .foregroundStyle(t.onSurfaceVariant)
                 .tracking(0.5)
         }
+    }
+
+    private var lrclibSection: some View {
+        let enabled = vm.phase == .trackSelected
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Online Lyrics (LRCLIB)", systemImage: "globe")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(t.primary)
+                Spacer()
+                if vm.isExactMatchLoading {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            
+            if !enabled {
+                Text("Select a track first to fetch lyrics online.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(t.onSurfaceVariant.opacity(0.6))
+                    .padding(.vertical, 4)
+            } else {
+                if let match = vm.exactMatchResult {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: match.syncedLyrics != nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(match.syncedLyrics != nil ? Color.green : Color.orange)
+                            Text(match.syncedLyrics != nil ? "Synced lyrics available" : "Only plain lyrics available")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(t.onSurface)
+                        }
+                        
+                        Text("\(match.trackName) - \(match.artistName)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(t.onSurfaceVariant)
+                            .lineLimit(1)
+                        
+                        Button {
+                            vm.loadTrackLyrics(match)
+                        } label: {
+                            Text(match.syncedLyrics != nil ? "Import Synced Lyrics" : "Import Plain Lyrics")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(t.onPrimary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(t.primary)
+                                .cornerRadius(6)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(12)
+                    .background(t.surfaceContainerLow)
+                    .cornerRadius(8)
+                } else if vm.exactMatchAttempted && !vm.isExactMatchLoading {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("No exact lyrics found automatically.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(t.onSurfaceVariant)
+                        
+                        HStack(spacing: 6) {
+                            TextField("Search lyrics...", text: Bindable(vm).searchQuery)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 11))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(t.surfaceContainer)
+                                .cornerRadius(6)
+                                .onSubmit {
+                                    Task { await vm.searchLyricsManual() }
+                                }
+                            
+                            Button {
+                                Task { await vm.searchLyricsManual() }
+                            } label: {
+                                if vm.isSearchingLyrics {
+                                    ProgressView().controlSize(.small)
+                                        .padding(.horizontal, 8)
+                                } else {
+                                    Text("Search")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(t.primary)
+                                        .foregroundStyle(t.onPrimary)
+                                        .cornerRadius(6)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(vm.searchQuery.isEmpty || vm.isSearchingLyrics)
+                        }
+                        
+                        if let error = vm.searchError {
+                            Text(error)
+                                .font(.system(size: 10))
+                                .foregroundStyle(Color.red)
+                        }
+                        
+                        if !vm.searchResults.isEmpty {
+                            ScrollView(.vertical, showsIndicators: true) {
+                                VStack(spacing: 4) {
+                                    ForEach(vm.searchResults) { track in
+                                        Button {
+                                            vm.loadTrackLyrics(track)
+                                        } label: {
+                                            HStack {
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(track.trackName)
+                                                        .font(.system(size: 11, weight: .bold))
+                                                        .foregroundStyle(t.onSurface)
+                                                    Text(track.artistName)
+                                                        .font(.system(size: 10))
+                                                        .foregroundStyle(t.onSurfaceVariant)
+                                                }
+                                                Spacer()
+                                                Text(track.syncedLyrics != nil ? "Synced" : "Plain")
+                                                    .font(.system(size: 9, weight: .semibold))
+                                                    .foregroundStyle(track.syncedLyrics != nil ? Color.green : Color.orange)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(track.syncedLyrics != nil ? Color.green.opacity(0.1) : Color.orange.opacity(0.1))
+                                                    .cornerRadius(4)
+                                            }
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 6)
+                                            .background(t.surfaceContainer)
+                                            .cornerRadius(6)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            .frame(maxHeight: 150)
+                        }
+                    }
+                    .padding(12)
+                    .background(t.surfaceContainerLow)
+                    .cornerRadius(8)
+                } else {
+                    Button {
+                        Task { await vm.autoFetchLyrics(library: library) }
+                    } label: {
+                        HStack {
+                            Image(systemName: "arrow.down.circle")
+                            Text("Download from LRCLIB")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        .foregroundStyle(t.onPrimary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(t.primary)
+                        .cornerRadius(8)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(12)
+        .background(t.surfaceContainerHigh.opacity(0.6))
+        .cornerRadius(10)
     }
 
     private func pickTrack() {

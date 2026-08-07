@@ -36,26 +36,60 @@ public actor MetadataExtractor {
         }
 
         do {
-            let commonMeta = try await asset.load(.commonMetadata)
-            for item in commonMeta {
+            var metadataItems = try await asset.load(.commonMetadata)
+            if metadataItems.isEmpty || url.pathExtension.lowercased() == "flac" {
+                metadataItems = try await asset.load(.metadata)
+            }
+            for item in metadataItems {
                 if let key = item.commonKey {
                     switch key {
                     case .commonKeyTitle:
-                        meta.title = try? await item.load(.stringValue)
+                        if let val = try? await item.load(.stringValue) { meta.title = val }
                     case .commonKeyArtist:
-                        meta.artist = try? await item.load(.stringValue)
+                        if let val = try? await item.load(.stringValue) { meta.artist = val }
                     case .commonKeyAlbumName:
-                        meta.album = try? await item.load(.stringValue)
+                        if let val = try? await item.load(.stringValue) { meta.album = val }
                     case .commonKeyArtwork:
-                        meta.artworkData = try? await item.load(.dataValue)
+                        if let val = try? await item.load(.dataValue) { meta.artworkData = val }
                     case .commonKeyAuthor:
-                        meta.author = try? await item.load(.stringValue)
+                        if let val = try? await item.load(.stringValue) { meta.author = val }
                     default: break
                     }
                 }
             }
         } catch {
-            print("[MetadataExtractor] Failed to load common metadata: \(error)")
+            print("[MetadataExtractor] Failed to load metadata: \(error)")
+        }
+        
+        // Fallback: FLAC files can store artwork as a native PICTURE metadata block
+        // which AVFoundation exposes as an attached-picture video track rather than
+        // through the metadata API. Extract the image data from that track if we
+        // didn't find artwork above.
+        if meta.artworkData == nil {
+            do {
+                let tracks = try await asset.loadTracks(withMediaType: .video)
+                for track in tracks {
+                    // This is an attached picture track — read its sample data
+                    if let reader = try? AVAssetReader(asset: asset) {
+                        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+                        reader.add(output)
+                        reader.startReading()
+                        if let sampleBuffer = output.copyNextSampleBuffer(),
+                           let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) {
+                            var length = 0
+                            var dataPointer: UnsafeMutablePointer<Int8>?
+                            CMBlockBufferGetDataPointer(dataBuffer, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length, dataPointerOut: &dataPointer)
+                            if let dataPointer, length > 0 {
+                                meta.artworkData = Data(bytes: dataPointer, count: length)
+                            }
+                        }
+                        reader.cancelReading()
+                    }
+                    break // Only need the first picture track
+                }
+            } catch {
+                // Non-fatal — just means no artwork from this path either
+            }
         }
         
         if meta.title == nil { meta.title = url.deletingPathExtension().lastPathComponent }

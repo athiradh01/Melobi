@@ -40,8 +40,9 @@ public final class LibraryStore {
             print("Track observation error: \(error)")
         } onChange: { [weak self] tracks in
             Task { @MainActor in
-                self?.tracks = tracks
-                self?.rebuildFiltered()
+                guard let self = self else { return }
+                self.tracks = self.backfillMissingArtwork(for: tracks)
+                self.rebuildFiltered()
             }
         }
         
@@ -99,6 +100,39 @@ public final class LibraryStore {
                 }
             } catch {
                 print("[LibraryStore] Language backfill failed: \(error)")
+            }
+        }
+    }
+    
+    /// One-shot pass: re-extract artwork from disk for any track that has a NULL
+    /// artworkPath. This catches files (e.g. FLAC with native PICTURE blocks)
+    /// that were scanned before the extractor handled their artwork format.
+    public func backfillMissingArtworkIfNeeded(db: DatabasePool, artworkDir: URL) {
+        Task.detached(priority: .utility) {
+            do {
+                let needsArtwork: [Track] = try await db.read { conn in
+                    try Track.filter(Column("artworkPath") == nil).fetchAll(conn)
+                }
+                guard !needsArtwork.isEmpty else { return }
+                print("[LibraryStore] Backfilling artwork for \(needsArtwork.count) track(s)…")
+
+                for var track in needsArtwork {
+                    let url = URL(fileURLWithPath: track.filePath)
+                    guard FileManager.default.fileExists(atPath: track.filePath) else { continue }
+                    let meta = await MetadataExtractor.shared.extract(from: url)
+                    guard let artData = meta.artworkData else { continue }
+                    
+                    let artFile = artworkDir.appendingPathComponent(UUID().uuidString + ".jpg")
+                    try? artData.write(to: artFile)
+                    track.artworkPath = artFile.path
+                    
+                    let updatedTrack = track
+                    try await db.write { conn in
+                        try updatedTrack.update(conn)
+                    }
+                }
+            } catch {
+                print("[LibraryStore] Artwork backfill failed: \(error)")
             }
         }
     }
@@ -301,6 +335,32 @@ public final class LibraryStore {
         }
         guard let cp, !cp.isCompleted else { return 0 }
         return cp.progressMs
+    }
+    
+    /// Dynamically backfills tracks missing an artworkPath with the artwork of another track from the same album.
+    private func backfillMissingArtwork(for tracks: [Track]) -> [Track] {
+        var resolvedTracks = tracks
+        
+        // Group tracks by album to find representative artwork
+        var albumArtworkMap: [String: String] = [:]
+        for track in tracks {
+            if let album = track.album?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !album.isEmpty,
+               let artPath = track.artworkPath, !artPath.isEmpty {
+                albumArtworkMap[album] = artPath
+            }
+        }
+        
+        // Backfill tracks missing artwork with the representative album artwork
+        for i in 0..<resolvedTracks.count {
+            if resolvedTracks[i].artworkPath == nil || resolvedTracks[i].artworkPath!.isEmpty {
+                if let album = resolvedTracks[i].album?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !album.isEmpty,
+                   let fallbackArt = albumArtworkMap[album] {
+                    resolvedTracks[i].artworkPath = fallbackArt
+                }
+            }
+        }
+        
+        return resolvedTracks
     }
     
     /// Remove all tracks and audiobooks whose files no longer exist on disk.

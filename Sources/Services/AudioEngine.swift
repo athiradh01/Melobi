@@ -12,7 +12,11 @@ public final class AudioEngine: NSObject {
     public var currentTrack: Track?
     public var currentAudiobook: Audiobook?
     public var isPlaying = false
-    public var currentTime: TimeInterval = 0
+    public var currentTime: TimeInterval = 0 {
+        didSet {
+            LyricsState.shared.update(currentTime: currentTime)
+        }
+    }
     public var duration: TimeInterval = 0
     public var isNowPlayingViewActive = false
     
@@ -438,15 +442,15 @@ public final class AudioEngine: NSObject {
     }
     
     private func setupPlayerObservers() {
-        let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
+        let interval = CMTime(value: 1, timescale: 20)
+        // AVPlayer periodic time observer runs on DispatchQueue.main which holds the MainActor lock
         timeObserver = player?.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self else { return }
-                // Only update if EQ is off (avoid conflicts)
                 guard !self.useEQEngine else { return }
 
                 let t = time.seconds
-                if t.isFinite { self.currentTime = t }
+                if t.isFinite && t >= 0 { self.currentTime = t }
                 if let dur = self.player?.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
                     self.duration = dur
                 }
@@ -454,8 +458,9 @@ public final class AudioEngine: NSObject {
             }
         }
         
+        // NotificationCenter with queue: .main delivers on DispatchQueue.main — safe with assumeIsolated
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: player?.currentItem, queue: .main) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self else { return }
                 guard !self.useEQEngine else { return }
                 self.handlePlaybackEnd()
@@ -497,6 +502,11 @@ public final class AudioEngine: NSObject {
         }
         
         activeAudioFile = file
+        let calcDuration = Double(file.length) / file.fileFormat.sampleRate
+        if calcDuration.isFinite && calcDuration > 0 {
+            self.duration = calcDuration
+        }
+        
         playerNode.stop()
         
         if !engine.isRunning {
@@ -511,7 +521,7 @@ public final class AudioEngine: NSObject {
     private func scheduleEngineSegment(from time: TimeInterval) {
         guard let file = activeAudioFile else { return }
         
-        let sampleRate = file.processingFormat.sampleRate
+        let sampleRate = file.fileFormat.sampleRate
         let startFrame = AVAudioFramePosition(time * sampleRate)
         let totalFrames = AVAudioFramePosition(file.length)
         let framesToPlay = AVAudioFrameCount(max(0, totalFrames - startFrame))
@@ -558,6 +568,7 @@ public final class AudioEngine: NSObject {
         engineSeekTime = time
         let wasPlaying = playerNode.isPlaying
         playerNode.stop()
+        isEngineScheduled = false
         scheduleEngineSegment(from: time)
         if wasPlaying {
             playerNode.play()
@@ -566,19 +577,33 @@ public final class AudioEngine: NSObject {
     
     private func setupEngineTimer() {
         engineTimer?.invalidate()
-        engineTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+        // All playerNode access MUST happen on @MainActor.
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
                 guard let self else { return }
-                guard self.useEQEngine, self.isPlaying, self.playerNode.isPlaying else { return }
+                guard self.useEQEngine, self.isPlaying else { return }
+                guard self.playerNode.isPlaying else { return }
 
-                if let nodeTime = self.playerNode.lastRenderTime,
-                   let playerTime = self.playerNode.playerTime(forNodeTime: nodeTime) {
-                    let elapsed = Double(playerTime.sampleTime) / playerTime.sampleRate
-                    self.currentTime = self.engineSeekTime + elapsed
-                }
+                guard let nodeTime = self.playerNode.lastRenderTime,
+                      nodeTime.isSampleTimeValid,
+                      let playerTime = self.playerNode.playerTime(forNodeTime: nodeTime),
+                      playerTime.isSampleTimeValid,
+                      playerTime.sampleTime >= 0
+                else { return }
+
+                // playerTime.sampleTime is the cumulative sample count played by playerNode
+                // since scheduleSegment/stop was called. playerTime.sampleRate is the node format rate.
+                let elapsed = Double(playerTime.sampleTime) / playerTime.sampleRate
+                let newTime = self.engineSeekTime + elapsed
+                guard newTime.isFinite, newTime >= 0 else { return }
+                self.currentTime = self.duration > 0
+                    ? max(0, min(self.duration, newTime))
+                    : max(0, newTime)
                 self.checkScrobble()
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        engineTimer = timer
     }
 
     // MARK: - Scrobble check

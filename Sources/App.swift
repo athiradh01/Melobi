@@ -6,7 +6,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        
+
+        // Open the floating Mini Player on launch if the user enabled it.
+        if MiniPlayerSettings.shared.openOnLaunch {
+            MiniPlayerWindowController.shared.show()
+        }
+
         // Listen for Spacebar to toggle Play/Pause globally, but only if not typing
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             // keyCode 49 is Space
@@ -57,6 +62,9 @@ struct ResonanceApp: App {
             LibraryStore.shared.startObserving(db: pool)
             LibraryStore.shared.startPlaylistObserving(db: pool)
             LibraryStore.shared.backfillLanguagesIfNeeded(db: pool)
+            if let artworkDir = AppDatabase.shared.artworkDirectory {
+                LibraryStore.shared.backfillMissingArtworkIfNeeded(db: pool, artworkDir: artworkDir)
+            }
         } catch {
             fatalError("Failed to initialize database: \(error)")
         }
@@ -69,7 +77,15 @@ struct ResonanceApp: App {
         
         engine.onTrackChanged = { filePath in
             let url = URL(fileURLWithPath: filePath)
-            LyricsState.shared.load(for: url)
+            let track = engine.currentTrack
+            let durSec = track?.durationMs != nil ? Double(track!.durationMs!) / 1000.0 : nil
+            LyricsState.shared.load(
+                for: url,
+                title: track?.title,
+                artist: track?.artist,
+                album: track?.album,
+                duration: durSec
+            )
         }
         
         engine.onChapterCompleted = { audiobook, chapterIndex in
@@ -91,6 +107,10 @@ struct ResonanceApp: App {
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .windowArrangement) {
+                Button("Mini Player") { MiniPlayerWindowController.shared.toggle() }
+                    .keyboardShortcut("m", modifiers: [.option, .command])
+            }
             CommandMenu("Playback") {
                 Button("Play / Pause") { AudioEngine.shared.togglePlayPause() }
                 Button("Next Track") { AudioEngine.shared.next() }
