@@ -30,8 +30,16 @@
 
 ### 💎 Luminous Glassmorphic UI
 - **Ambient Visuals:** Dynamic ambient gradient "blobs" that respond to the active theme.
-- **Glassmorphism:** A premium macOS experience with translucent sidebars, blurred backgrounds, and sleek navigation.
-- **Theme Customization:** 7+ curated theme palettes (Rose Quartz, Mint Breeze, Luminous Audio, etc.) with support for Light/Dark/System overrides.
+- **Glassmorphism:** A premium macOS experience with translucent sidebars, blurred backgrounds, and sleek 
+### 🎤 Lyrics Engine (Velvet Echo & LRCLIB Integration)
+- **Real-Time Synchronization:** Integrated lyrics engine supporting local `.lrc` files and real-time synchronized playback.
+- **Online Lyrics Fetching:** Automatic LRCLIB lookup for tracks missing local lyrics, fetching both time-synced and plain lyrics automatically.
+- **1-Click `.lrc` Download & Export:** Save online time-synced `.lrc` files directly to the track folder for offline playback, or export `.lrc` files anywhere via `NSSavePanel`.
+- **Lyrics Source Controls & "No Lyrics" Option:** Explicitly select between Local `.lrc`, LRCLIB Synced, LRCLIB Plain, or toggle "No Lyrics" off directly from the header toolbar.
+- **Auto-Scrolling & Editing:** Smooth auto-scrolling with manual scroll override, plus a built-in interactive `.lrc` lyrics editor.
+
+### 🖼️ Floating Mini Player
+- **Compact Window:** Dedicated floating mini-player window with album artwork, title/artist info, volume slider, and playback controls.
 
 ---
 
@@ -44,15 +52,18 @@ The project follows a clean, modular architecture separated by responsibility:
 - **`Sources/Database/`**: Contains `AppDatabase.swift` for SQLite migrations and GRDB setup.
 - **`Sources/Models/`**: `Entities.swift` defines core data structures like `Track`, `Playlist`, and `Audiobook`.
 - **`Sources/Services/`**:
-    - `AudioEngine.swift`: The core AVFoundation-powered playback engine.
-    - `LibraryScanner.swift`: Handles background file system monitoring and indexing.
-    - `MetadataExtractor.swift`: Parses ID3 tags, cover art, and audiobook chapters.
-    - `LRCParser.swift`: Logic for parsing synchronized lyrics files.
+    - `AudioEngine.swift`: Core AVFoundation & AVAudioEngine dual-engine playback system.
+    - `LRCLIBClient.swift`: Online lyrics fetching client connecting to LRCLIB.
+    - `LibraryScanner.swift`: Background file system monitoring and indexing.
+    - `MetadataExtractor.swift`: ID3 tag parser, artwork extractor, and audiobook chapter reader.
+    - `LRCParser.swift`: Parsing and formatting logic for synchronized `.lrc` files.
+    - `MiniPlayerWindowController.swift`: Manages the floating mini-player window state.
 - **`Sources/ViewModels/`**:
-    - `LibraryStore.swift`: The central state manager for the music library and playlists.
-    - `LyricsState.swift`: Manages the real-time lyrics synchronization state.
-    - `ThemeManager.shared`: Controls the application's visual theme and palette.
-- **`Sources/Views/`**: All SwiftUI components, including the modular `DesignTokens.swift` system.
+    - `LibraryStore.swift`: Central state manager for library, playlists, and audiobooks.
+    - `LyricsState.swift`: Real-time lyrics synchronization, variant selection, and local caching.
+    - `MiniPlayerSettings.swift`: User settings and toggles for the mini-player window.
+    - `ThemeManager.shared`: App visual theme and palette manager.
+- **`Sources/Views/`**: All SwiftUI components, including `LyricsPanel.swift`, `MiniPlayerView.swift`, and `DesignTokens.swift`.
 
 ---
 
@@ -61,7 +72,8 @@ The project follows a clean, modular architecture separated by responsibility:
 - **Language:** Swift 6 (Concurrency-first)
 - **UI Framework:** SwiftUI 5+
 - **Database:** [GRDB.swift](https://github.com/groue/GRDB.swift) for robust SQLite management.
-- **Audio:** `AVFoundation` for low-latency playback and routing.
+- **Audio:** `AVFoundation` & `AVAudioEngine` for low-latency playback, native EQ, and FLAC sample-exact timing.
+- **Lyrics Provider:** LRCLIB API integration.
 - **Design:** Custom-built "Luminous" design system using HSL-based color tokens.
 
 ---
@@ -69,7 +81,7 @@ The project follows a clean, modular architecture separated by responsibility:
 ## 🚀 Getting Started
 
 1. **Clone & Open:** Clone the repository and open the folder in Xcode 15 or 16.
-2. **Build:** Run the `Resonance` target on your Mac.
+2. **Build:** Run the `Resonance` target on your Mac (`swift run` or via Xcode).
 3. **Import:** Head to the **Library** section to add your local music or audiobook folders.
 4. **Enjoy:** Start listening with full offline privacy.
 
@@ -79,9 +91,12 @@ The project follows a clean, modular architecture separated by responsibility:
 
 ---
 
-## 📈 Recent Updates (Feature: Equalizer & UI Polish)
-- **Architectural Overhaul:** Rewrote `AudioEngine.swift` to seamlessly manage handoffs between `AVPlayer` and `AVAudioEngine` mid-playback without stuttering, allowing native EQ injection while maintaining robust AVPlayer stability for disabled states.
-- **Harman Curve Tuning:** Added precise +6.0dB Sub Bass / +3.5dB Mid Bass targets with an inline `-3.0` preGain limiter to perfectly recreate the Harman Target curve.
-- **Glassmorphic UI Refinements:** Fixed top-left traffic light clipping in the main macOS window by expanding the `.ignoresSafeArea()` background bleed.
-- **Sidebar UX:** Added full-width horizontal hit-testing to all sidebar rows (`.contentShape(Rectangle())`), allowing navigation clicks anywhere inside the row bounding box.
-- **Preset Management:** Reordered the Equalizer preset list to prioritize "Off" at the top and "Custom" at the bottom, dynamically updating whenever a user drags an EQ slider.
+## 📈 Recent Updates
+
+### 🎵 FLAC Audio Engine & Lyrics Enhancements
+- **FLAC Sample-Exact Timing:** Resolved audio engine frame rate calculations by aligning `AVAudioFile.fileFormat.sampleRate` with `AVAudioPlayerNode`'s cumulative `sampleTime`. Fixes progress bar jumping and timeline freezing during FLAC playback.
+- **Online LRCLIB Integration:** Automated fetching of time-synced and plain lyrics from LRCLIB when no local `.lrc` file is found.
+- **1-Click `.lrc` Download & Export:** Download online `.lrc` files straight into the song folder for offline use, or export via native file picker (`NSSavePanel`).
+- **"No Lyrics" Selection Support:** Added a clear "No Lyrics" toggle option while keeping top header controls accessible.
+- **Floating Mini Player Window:** Added a compact, floating mini-player overlay with playback controls, volume slider, and artwork.
+- **Harman Curve Tuning & EQ Refinements:** Dual engine switching between `AVPlayer` and `AVAudioEngine` with 6-band parametric EQ, Harman target curve preset, and peak limiting protection.
