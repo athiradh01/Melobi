@@ -445,7 +445,14 @@ struct ContentView: View {
         engine.queue = queue
         engine.currentQueueIndex = queue.firstIndex(where: { $0.id == track.id }) ?? 0
         engine.load(track: track)
-        lyrics.load(for: URL(fileURLWithPath: track.filePath))
+        let durSec = track.durationMs != nil ? Double(track.durationMs!) / 1000.0 : nil
+        lyrics.load(
+            for: URL(fileURLWithPath: track.filePath),
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            duration: durSec
+        )
         engine.play()
     }
     

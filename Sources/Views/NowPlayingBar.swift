@@ -38,6 +38,9 @@ struct NowPlayingBar: View {
     private var trackInfoView: some View {
         HStack(spacing: 8) {
             ArtworkView(path: currentArtworkPath, size: 44, cornerRadius: 8)
+                .contentShape(Rectangle())
+                .onTapGesture { MiniPlayerWindowController.shared.show() }
+                .help("Open Mini Player")
             VStack(alignment: .leading, spacing: 2) {
                 MarqueeText(text: trackTitle, font: .system(size: 13, weight: .bold))
                     .foregroundStyle(t.onSurface)
@@ -55,11 +58,6 @@ struct NowPlayingBar: View {
             }
             .frame(maxWidth: 140, alignment: .leading)
             .contentShape(Rectangle())
-            .onTapGesture {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    engine.isNowPlayingViewActive.toggle()
-                }
-            }
             
             // Like + Playlist + Stop buttons right next to the name
             if engine.currentTrack != nil {
@@ -80,6 +78,9 @@ struct NowPlayingBar: View {
 
                 Button {
                     engine.stop()
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        engine.isNowPlayingViewActive = false
+                    }
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
@@ -369,6 +370,21 @@ struct NowPlayingBar: View {
                             .popover(isPresented: $isQueuePopoverPresented, arrowEdge: .bottom) {
                                 QueuePopoverView()
                             }
+                            
+                            // Lyrics Button
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    engine.isNowPlayingViewActive.toggle()
+                                }
+                            } label: {
+                                Image(systemName: "quote.bubble")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(engine.isNowPlayingViewActive ? t.primary : t.onSurface)
+                                    .frame(width: 32, height: 32)
+                                    .background(engine.isNowPlayingViewActive ? t.primary.opacity(0.2) : t.surfaceContainerLow)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
                         }
                         .transition(.opacity)
                     }
@@ -433,12 +449,6 @@ struct NowPlayingBar: View {
         }
         .onAppear { extractColor(from: currentArtworkPath) }
         .onChange(of: engine.currentTime) { _, newTime in
-            // Only update lyrics every 0.4s to reduce UI churn
-            if abs(newTime - lastLyricsUpdate) >= 0.4 {
-                lastLyricsUpdate = newTime
-                lyrics.update(currentTime: newTime)
-            }
-            
             // Auto-save chapter progress for audiobooks
             if let book = engine.currentAudiobook, let chIdx = engine.currentChapterIndex,
                let db = AppDatabase.shared.dbWriter {

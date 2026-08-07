@@ -6,15 +6,37 @@ public struct LRCLine: Identifiable, Equatable {
     public var text: String
 }
 
+public enum LyricSource: String, Codable, CaseIterable, Identifiable {
+    case local = "Local (.lrc)"
+    case onlineSynced = "LRCLIB (Synced)"
+    case onlinePlain = "LRCLIB (Plain)"
+    case custom = "Custom / Edited"
+    case none = "No Lyrics"
+
+    public var id: String { rawValue }
+
+    public var iconName: String {
+        switch self {
+        case .local: return "doc.text.fill"
+        case .onlineSynced: return "cloud.fill"
+        case .onlinePlain: return "cloud"
+        case .custom: return "pencil.line"
+        case .none: return "slash.circle"
+        }
+    }
+}
+
 public struct LyricVariant: Identifiable, Equatable {
     public var id = UUID()
     public var name: String
     public var lines: [LRCLine]
-    
-    public init(id: UUID = UUID(), name: String, lines: [LRCLine]) {
+    public var source: LyricSource
+
+    public init(id: UUID = UUID(), name: String, lines: [LRCLine], source: LyricSource = .local) {
         self.id = id
         self.name = name
         self.lines = lines
+        self.source = source
     }
 }
 

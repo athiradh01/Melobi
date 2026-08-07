@@ -5,6 +5,7 @@ enum SettingsSection: String, CaseIterable {
     case appearance = "Appearance"
     case equalizer = "Equalizer"
     case lyrics = "Lyrics"
+    case miniPlayer = "Mini Player"
     case youtube = "YouTube"
     case about = "About"
 
@@ -13,6 +14,7 @@ enum SettingsSection: String, CaseIterable {
         case .appearance: return "paintpalette"
         case .equalizer: return "slider.horizontal.3"
         case .lyrics:    return "music.note.list"
+        case .miniPlayer: return "pip"
         case .youtube:   return "arrow.down.circle"
         case .about:     return "info.circle"
         }
@@ -27,6 +29,7 @@ struct SettingsView: View {
     @State private var themeManager = ThemeManager.shared
     @State private var lyricsSettings = LyricsSettings.shared
     @State private var youtubeSettings = YouTubeSettings.shared
+    @State private var miniPlayerSettings = MiniPlayerSettings.shared
     @State private var downloader = YouTubeDownloader.shared
     @State private var selectedSection: SettingsSection = .appearance
     
@@ -106,6 +109,8 @@ struct SettingsView: View {
                             EqualizerMasterView()
                         case .lyrics:
                             lyricsSection
+                        case .miniPlayer:
+                            miniPlayerSection
                         case .youtube:
                             youtubeSection
                         case .about:
@@ -552,6 +557,72 @@ struct SettingsView: View {
         panel.prompt = "Choose"
         if panel.runModal() == .OK, let url = panel.url {
             youtubeSettings.downloadFolder = url
+        }
+    }
+
+    private var miniPlayerSection: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Mini Player")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(t.onSurface)
+
+                Text("A compact floating window with album art, scrubber, transport controls, Up Next and synced lyrics — keeps playback one click away while you work in other apps.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(t.onSurfaceVariant)
+                    .lineSpacing(3)
+
+                HStack(spacing: 10) {
+                    Button {
+                        MiniPlayerWindowController.shared.show()
+                    } label: {
+                        Label("Open Mini Player", systemImage: "pip.enter")
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.vertical, 8).padding(.horizontal, 16)
+                            .background(t.primary)
+                            .foregroundStyle(t.onPrimary)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Text("⌥⌘M")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(t.onSurfaceVariant)
+                        .padding(.vertical, 6).padding(.horizontal, 10)
+                        .background(t.surfaceContainerHigh)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+            }
+
+            Divider().background(t.outlineVariant.opacity(0.3))
+
+            VStack(alignment: .leading, spacing: 16) {
+                Toggle(isOn: Bindable(miniPlayerSettings).floatOnTop) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Float on top")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(t.onSurface)
+                        Text("Keep the Mini Player above all other windows.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(t.onSurfaceVariant)
+                    }
+                }
+                .toggleStyle(.switch)
+                .tint(t.primary)
+
+                Toggle(isOn: Bindable(miniPlayerSettings).openOnLaunch) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Open on launch")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(t.onSurface)
+                        Text("Show the Mini Player automatically when Resonance starts.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(t.onSurfaceVariant)
+                    }
+                }
+                .toggleStyle(.switch)
+                .tint(t.primary)
+            }
         }
     }
 
